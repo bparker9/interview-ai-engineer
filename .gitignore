@@ -53,3 +53,7 @@ coverage.xml
 # OS
 .DS_Store
 Thumbs.db
+
+# User/Dev Data
+models/
+temp/

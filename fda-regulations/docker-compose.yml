@@ -1,0 +1,36 @@
+services:
+
+  llama:
+    image: ghcr.io/ggerganov/llama.cpp:server
+    volumes:
+      - ./models:/models
+    command: >
+      --model /models/Qwen3-14B-UD-Q4_K_XL.gguf
+      --temp 0.0
+      --top-k 20
+      --min-p 0.0
+      --top-p 0.8
+      --host 0.0.0.0
+      --port 8080
+      
+    expose:
+      - "8080"
+    networks: 
+      - internal
+
+  app:
+    build: ./app
+    depends_on:
+      - llama
+      - valkey
+    environment:
+      LLM_URL: http://llama:8080
+      CACHE_URL: redis://valkey:6379
+    ports:
+      - "8000:8000"
+    networks:
+      - internal
+
+networks: 
+  internal:
+    driver: bridge
