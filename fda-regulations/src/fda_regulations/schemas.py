@@ -88,3 +88,30 @@ class FDAUrl(BaseModel):
     @model_serializer
     def ser(self) -> str:
         return f"{self.base_url}{self.endpoint}"
+    
+
+class FDARecord(BaseModel):
+    InspectionID: str | None
+    FEINumber: str | None
+    LegalName: str | None
+    AddressLine1: str | None
+    AddressLine2: str | None
+    City: str | None
+    StateCode: str | None
+    State: str | None
+    ZipCode: str | None
+    CountryCode: str | None
+    CountryName: str | None
+    InspectionEndDate: str | None
+    FiscalYear: str | None
+    ProgramArea: str | None
+    CitationID: str | None
+    ActCFRNumber: str
+    ShortDescription: str
+    LongDescription: str
+    FirmProfile: HttpUrl
+
+class FDARecordProcessed(BaseModel):
+    id: str
+    record: FDARecord
+    vector_text: str
