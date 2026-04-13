@@ -1,11 +1,18 @@
 services:
 
   llama:
-    image: ghcr.io/ggerganov/llama.cpp:server
+    container_name: fda_llm
+    image: ghcr.io/ggml-org/llama.cpp:server
+    deploy:
+      resources:
+        limits:
+          memory: 18G
+        reservations:
+          memory: 13G
     volumes:
       - ./models:/models
     command: >
-      --model /models/Qwen3-14B-UD-Q4_K_XL.gguf
+      --model /models/Qwen3-8B-UD-Q4_K_XL.gguf
       --temp 0.0
       --top-k 20
       --min-p 0.0
@@ -18,14 +25,34 @@ services:
     networks: 
       - internal
 
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: fda_store
+    volumes:
+      - ./data/qdrant:/qdrant/storage
+    expose:
+      - "6333"
+    networks:
+      - internal
+
   app:
-    build: ./app
+    container_name: fda_app
+    deploy:
+      resources:
+        limits:
+          memory: 15G
+        reservations:
+          memory: 10G
+    build:
+      context: .
+      dockerfile: src/fda_regulations/app/Dockerfile
+    volumes:
+      - ./data:/data
     depends_on:
       - llama
-      - valkey
+      - qdrant
     environment:
       LLM_URL: http://llama:8080
-      CACHE_URL: redis://valkey:6379
     ports:
       - "8000:8000"
     networks:
