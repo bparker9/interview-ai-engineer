@@ -10,9 +10,13 @@ dependencies = [
     "langchain>=1.2.15",
     "langchain-openai>=1.1.12",
     "langgraph>=1.1.6",
+    "pandas>=3.0.2",
+    "polars>=1.39.3",
+    "pyarrow>=23.0.1",
     "pydantic-settings>=2.13.1",
     "pydantic[email]>=2.12.5",
     "qdrant-client>=1.17.1",
+    "tabulate>=0.10.0",
     "uvicorn>=0.44.0",
 ]
 
