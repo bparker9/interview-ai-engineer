@@ -29,7 +29,7 @@ services:
     image: qdrant/qdrant:latest
     container_name: fda_store
     volumes:
-      - ./data/qdrant:/qdrant/storage
+      - ./data/qdrant/storage:/qdrant/storage
     expose:
       - "6333"
     networks:
