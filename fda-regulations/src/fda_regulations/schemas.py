@@ -1,7 +1,17 @@
 from pathlib import Path
 from typing import Literal, List, Dict, Union, Annotated
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from pydantic import BaseModel, EmailStr, SecretStr, HttpUrl, Field, model_serializer
+from pydantic import (
+    BaseModel, 
+    EmailStr, 
+    SecretStr, 
+    HttpUrl, 
+    FilePath,
+    DirectoryPath, 
+    Field, 
+    model_serializer,
+    model_validator
+)
 
 FDA_BASE_URL: HttpUrl = "https://api-datadashboard.fda.gov/v1/"
 
@@ -115,3 +125,44 @@ class FDARecordProcessed(BaseModel):
     id: str
     record: FDARecord
     vector_text: str
+
+
+class QdrantSettings(BaseSettings):
+    mode: Literal["local", "remote"] = "remote"
+    host: str | None = "qdrant"
+    port: int | None = 6333
+    path: DirectoryPath | None = Field(default = None)
+    model_config = SettingsConfigDict(env_prefix = "qdrant_")
+
+    @model_validator(mode="after")
+    def validate_connection_params(self):
+        if self.mode == "local":
+            if not self.path:
+                raise ValueError("In 'local' mode, 'path' must be provided and must be a valid DirectoryPath.")
+        elif self.mode == "remote":
+            if not self.host or not self.port:
+                raise ValueError("In 'remote' mode, both 'host' and 'port' must be provided.")       
+        return self
+    
+class Query(BaseModel):
+    query: str
+
+class Response(BaseModel):
+    response: str
+    references: str
+
+class AppSettings(BaseSettings):
+    # other services
+    qdrant_settings: QdrantSettings = QdrantSettings()
+    llm_url: HttpUrl = "http://llama:8080/v1"
+    
+    # data/store stuff
+    data_path: FilePath = "/data/processed/inspections_citations.jsonl"
+    collection_name: str = "inspections_citations"
+    
+    # other models
+    dense_embedding_model: str = "BAAI/bge-small-en-v1.5"
+    sparse_embedding_model: str = "prithivida/Splade_PP_en_v1"
+    reranker_model: str = "BAAI/bge-reranker-base"
+
+    model_config = SettingsConfigDict(extra="ignore")
