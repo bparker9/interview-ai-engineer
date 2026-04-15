@@ -11,13 +11,12 @@ from pydantic import FilePath, ValidationError
 from qdrant_client import AsyncQdrantClient
 from qdrant_client.models import Distance, VectorParams, PointStruct, SparseVectorParams, Modifier
 from fastembed import TextEmbedding, SparseTextEmbedding
-from fda_regulations.schemas import (
+from fda_regulations.common.schemas import (
     FDAUrl, 
     FDAHeader, 
     FDARequestBody,
     FDARecord,
     FDARecordProcessed,
-    QdrantSettings,
     ENDPOINT, 
     FILTERS
 )
@@ -251,10 +250,28 @@ async def process_and_upsert(
     except Exception as e:
         logger.error(f"Failed to process batch {batch_num}: {str(e)}", exc_info=True)
 
+async def collection_exists(
+    client: AsyncQdrantClient,
+    collection_name: str
+) -> bool:
+        # Check if we actually need to trigger the ingestion logic
+    exists = await client.collection_exists(collection_name=collection_name)
+    is_empty = True
+    
+    if exists:
+        info = await client.get_collection(collection_name=collection_name)
+        is_empty = (info.points_count == 0)
+
+    # Only call run_ingestion if the collection is gone or has no data
+    if exists and not is_empty:
+        logger.info(f"Collection {collection_name} already populated. Skipping ingestion.")
+        return True
+    return False
+    
 async def run_ingestion(
+    client: AsyncQdrantClient,
     dense_encoder: TextEmbedding, 
     sparse_encoder: SparseTextEmbedding,
-    qdrant_settings: QdrantSettings,
     data_path: FilePath,
     collection_name: str,
     batch_size = 10
@@ -268,9 +285,9 @@ async def run_ingestion(
     in batches to optimize performance and memory usage.
 
     Args:
+        client: The active AsyncQdrantClient instance
         dense_encoder: Model instance used for dense vector generation.
         sparse_encoder: Model instance used for sparse vector generation.
-        qdrant_settings: Object containing connection mode (local/remote) and parameters.
         data_path: Path to the source JSONL dataset.
         collection_name: Name of the target Qdrant collection.
         batch_size: Number of records to process per upsert. Defaults to 10.
@@ -280,27 +297,20 @@ async def run_ingestion(
     """
 
     logger.info("Starting async ingestion")
-    
-    if qdrant_settings.mode == "local":
-        client = AsyncQdrantClient(path = qdrant_settings.path)
-    elif qdrant_settings.mode == "remote":
-        client = AsyncQdrantClient(
-            host = qdrant_settings.host, 
-            port = qdrant_settings.port, 
-            timeout = 60
-        )
 
     if not os.path.exists(data_path):
         logger.critical(f"Data file not found at {data_path}")
         await client.close()
         return
-    
+
+    embedding_size = dense_encoder.embedding_size # 384
+
     if not await client.collection_exists(collection_name):
         logger.info(f"Creating collection: {collection_name}")
         await client.create_collection(
             collection_name=collection_name,
             vectors_config={
-                "dense": VectorParams(size=384, distance=Distance.COSINE)
+                "dense": VectorParams(size = embedding_size, distance=Distance.COSINE)
             },
             sparse_vectors_config={
                 "sparse": SparseVectorParams(

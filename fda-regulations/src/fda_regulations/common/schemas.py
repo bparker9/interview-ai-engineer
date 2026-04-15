@@ -6,7 +6,6 @@ from pydantic import (
     EmailStr, 
     SecretStr, 
     HttpUrl, 
-    FilePath,
     DirectoryPath, 
     Field, 
     model_serializer,
@@ -149,7 +148,7 @@ class Query(BaseModel):
 
 class Response(BaseModel):
     response: str
-    references: str
+    references: List[Dict]
 
 class AppSettings(BaseSettings):
     # other services
@@ -157,12 +156,16 @@ class AppSettings(BaseSettings):
     llm_url: HttpUrl = "http://llama:8080/v1"
     
     # data/store stuff
-    data_path: FilePath = "/data/processed/inspections_citations.jsonl"
+    data_path: DirectoryPath = "/data"
     collection_name: str = "inspections_citations"
     
     # other models
     dense_embedding_model: str = "BAAI/bge-small-en-v1.5"
     sparse_embedding_model: str = "prithivida/Splade_PP_en_v1"
     reranker_model: str = "BAAI/bge-reranker-base"
+    top_k_dense: int = 20
+    top_k_sparse: int = 20
+    top_k_fusion: int = 10
+    top_k_final: int = 6
 
     model_config = SettingsConfigDict(extra="ignore")
