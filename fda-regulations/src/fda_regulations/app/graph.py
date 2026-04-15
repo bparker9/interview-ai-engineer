@@ -13,7 +13,7 @@ from qdrant_client.http import models
 from langgraph.graph import StateGraph, START, END
 from langgraph.runtime import Runtime
 from langchain_openai import ChatOpenAI
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import HumanMessage, SystemMessage
 
 os.environ["OPENAI_API_KEY"] = "local"
 
@@ -24,6 +24,10 @@ class ComplianceContext:
     sparse_encoder: SparseTextEmbedding
     reranker: TextCrossEncoder
     collection_name: str
+    top_k_dense: int # 20
+    top_k_sparse: int # 20
+    top_k_fusion: int # 10
+    top_k_final: int # 6
 
 class ComplianceState(TypedDict, total = False):
     query: str # user's query
@@ -73,7 +77,7 @@ class ComplianceGraph:
                 models.Prefetch(
                     query=dense_vector, 
                     using="dense", 
-                    limit=20
+                    limit=runtime.context.top_k_dense
                 ),
                 # Sparse Prefetch (Fixed: Passing the actual sparse vector)
                 models.Prefetch(
@@ -82,12 +86,12 @@ class ComplianceGraph:
                         values=sparse_vector.values.tolist()
                     ), 
                     using="sparse", 
-                    limit=20
+                    limit=runtime.context.top_k_sparse
                 ),
             ],
             # Combine the two lists using RRF
             query=models.FusionQuery(fusion=models.Fusion.RRF),
-            limit=10
+            limit=runtime.context.top_k_fusion
         )
         return {"candidates": [res.payload for res in results.points]}
     
@@ -111,7 +115,7 @@ class ComplianceGraph:
         scores = list(reranker.rerank(query, passages))
 
         scored_docs = sorted(zip(docs, scores), key=lambda x: x[1], reverse=True)
-        top_docs = [d for d, _ in scored_docs[:6]]
+        top_docs = [d for d, _ in scored_docs[:runtime.context.top_k_final]]
 
         return {"final": top_docs}
 

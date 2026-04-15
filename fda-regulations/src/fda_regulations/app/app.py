@@ -1,4 +1,3 @@
-import os
 import logging
 from fastapi import FastAPI, Request, HTTPException
 from contextlib import asynccontextmanager
@@ -6,9 +5,8 @@ from qdrant_client import AsyncQdrantClient
 from fastembed import TextEmbedding, SparseTextEmbedding
 from fastembed.rerank.cross_encoder import TextCrossEncoder
 from fda_regulations.app.graph import ComplianceContext, ComplianceGraph
-from fda_regulations.core import run_ingestion
-from fda_regulations.schemas import AppSettings, Query, Response
-
+from fda_regulations.common.core import run_ingestion, collection_exists
+from fda_regulations.common.schemas import AppSettings, Query, Response
 
 logging_cfg = {
     "level": logging.INFO,
@@ -29,7 +27,6 @@ async def lifespan(app: FastAPI):
     - Pre-existing collection with name "inspections_citations" is deleted and 
     new collection with same name is created.
     """
-    # add persistent objects to the app state
     settings = AppSettings()
 
     # upload jsonl data to qdrant
@@ -54,73 +51,51 @@ async def lifespan(app: FastAPI):
         dense_encoder = dense_encoder,
         sparse_encoder = sparse_encoder,
         reranker = reranker,
-        collection_name = settings.collection_name
+        collection_name = settings.collection_name,
+        top_k_dense = settings.top_k_dense,
+        top_k_sparse = settings.top_k_sparse,
+        top_k_fusion = settings.top_k_fusion,
+        top_k_final = settings.top_k_final
         
     )
     app.state.context = context
     graph = ComplianceGraph(url = str(settings.llm_url))
     app.state.engine = graph.compliance_graph
-
-    col_name = settings.collection_name
     
-    # Check if we actually need to trigger the ingestion logic
-    exists = await client.collection_exists(collection_name=col_name)
-    is_empty = True
-    
-    if exists:
-        info = await client.get_collection(collection_name=col_name)
-        is_empty = (info.points_count == 0)
-
-    # Only call run_ingestion if the collection is gone or has no data
-    if not exists or is_empty:
-        logger.info(f"Collection {col_name} needs data. Running ingestion...")
+    exists = await collection_exists(client, settings.collection_name)
+    if not exists:
         await run_ingestion(
+            client,
             dense_encoder,
             sparse_encoder,
-            settings.qdrant_settings,
-            settings.data_path,
+            settings.data_path / "processed" / "inspections_citations.jsonl",
             settings.collection_name
         )
-    else:
-        logger.info(f"Collection {col_name} already populated. Skipping ingestion.")
     yield
-    await client.close()
     logger.info("Shutting down")
+    await client.close()
 
 app = FastAPI(title="FDA Regulations", lifespan = lifespan)
 
-@app.get("/")
-async def root():
-    """Verify environment variables are correctly injected."""
-    return {
-        "service": "FDA-Regulations-API",
-        "llm_url": os.getenv("LLM_URL"),
-        "status": "ready"
-    }
-
-# @app.get("/test-llm")
-# async def test_llm():
-#     """Check connectivity to the llama.cpp server."""
-#     llm_url = os.getenv("LLM_URL", "http://llama:8080")
-#     try:
-#         async with httpx.AsyncClient() as client:
-#             # llama.cpp server health endpoint
-#             response = await client.get(f"{llm_url}/health", timeout=5.0)
-#             return {
-#                 "connectivity": "success",
-#                 "llm_response": response.json()
-#             }
-#     except Exception as e:
-#         return {
-#             "connectivity": "failed",
-#             "error": str(e),
-#             "target_url": llm_url
-#         }
-
 @app.post("/query")
-async def query_engine(request: Request, body: Query):
+async def query_engine(request: Request, body: Query) -> Response:
     """
-    Invokes the LangGraph workflow to retrieve, rerank, and analyze FDA citations.
+    Executes a multi-stage RAG pipeline to resolve FDA regulatory queries.
+
+    This endpoint triggers a LangGraph workflow that performs the following:
+    1. Retrieval: Searches for relevant FDA citations using hybrid (dense/sparse) search.
+    2. Reranking: Filters and prioritizes results based on semantic relevance.
+    3. Analysis: Synthesizes a structured response using the retrieved context.
+
+    Args:
+        body: User-provided natural language query.
+
+    Returns:
+        Response: A JSON object containing the synthesized 'response' and 
+                 a list of 'references' used for the analysis.
+
+    Raises:
+        HTTPException: 500 error if the LangGraph workflow fails or times out.
     """
     engine = request.app.state.engine    
     try:
@@ -129,11 +104,11 @@ async def query_engine(request: Request, body: Query):
             context = app.state.context,
             config = {"recursion_limit": 2000}
         )
-        
-        return Response(
-            response  = result["response"],
-            references = result["final"]
-        )
+        if result:
+            return Response(
+                response  = result["response"],
+                references = result["final"]
+            )
         
     except Exception as e:
         logger.error(f"Workflow execution failed: {e}")
