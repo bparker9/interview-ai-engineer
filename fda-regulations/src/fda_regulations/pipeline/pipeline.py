@@ -3,14 +3,15 @@ import logging
 from pathlib import Path
 from fastembed import TextEmbedding, SparseTextEmbedding
 from qdrant_client import AsyncQdrantClient
-from fda_regulations.core import (
+from fda_regulations.common.core import (
     ingest_and_write_raw, 
     clean_and_write_processed, 
     is_valid_jsonl,
     generate_summary_stats,
-    run_ingestion
+    run_ingestion,
+    collection_exists
 )
-from fda_regulations.schemas import QdrantSettings
+from fda_regulations.common.schemas import QdrantSettings, AppSettings
 
 logger = logging.getLogger(__name__)
 
@@ -29,9 +30,9 @@ async def main() -> None:
     located in path = ../data/qdrant/storage
 
     """
+    settings = AppSettings()
 
-    data_dest = Path(__file__).parent.parent / "data"
-    raw_dest = data_dest / "raw"
+    raw_dest = Path(settings.data_path) / "raw"
     raw_dest.mkdir(parents = True, exist_ok = True)
     raw_data_file = raw_dest / "inspections_citations.jsonl"
     is_raw_ready = await asyncio.to_thread(is_valid_jsonl, raw_data_file)
@@ -46,7 +47,7 @@ async def main() -> None:
         )
     else:
         logger.info("Raw data file already exists. Skipping FDA API requests...")
-    processed_dest = data_dest / "processed"
+    processed_dest = settings.data_path / "processed"
     processed_dest.mkdir(parents = True, exist_ok = True)
     processed_data_file = processed_dest / "inspections_citations.jsonl"
     is_processed_ready = await asyncio.to_thread(is_valid_jsonl, processed_data_file)
@@ -57,51 +58,26 @@ async def main() -> None:
         )
     else:
         logger.info("Processed data file already exists. Skipping data cleaning...")
-    stats_file = data_dest / "STATS.MD"
+    stats_file = settings.data_path / "STATS.MD"
     if not stats_file.exists():
         await asyncio.to_thread(generate_summary_stats, processed_data_file, stats_file)
     else:
         logger.info("Summary stats file already exists. Skipping stats generation...")
+    try:
+        qdrant_path = settings.data_path / "qdrant" / "storage"
+        qdrant_path.mkdir(parents = True, exist_ok = True)
+        collection_name = "inspections_citations"
+        qdrant_settings = QdrantSettings()
+        client = AsyncQdrantClient(host = qdrant_settings.host, port = qdrant_settings.port)
+        exists = await collection_exists(client, collection_name)
+        if not exists:
+            dense_encoder = TextEmbedding(model_name = "BAAI/bge-small-en-v1.5")
+            sparse_encoder = SparseTextEmbedding(model_name ="prithivida/Splade_PP_en_v1")
+            await run_ingestion(client, dense_encoder, sparse_encoder, processed_data_file, collection_name)
 
-    qdrant_path = data_dest / "qdrant" / "storage"
-    qdrant_path.mkdir(parents = True, exist_ok = True)
-    collection_name = "inspections_citations"
-    qdrant_settings = QdrantSettings(
-        mode = "local",
-        path = qdrant_path,
-    )
-    client = AsyncQdrantClient(path = qdrant_settings.path)
-
-    exists = await client.collection_exists(collection_name=collection_name)
-    is_empty = True
-    
-    if exists:
-        info = await client.get_collection(collection_name=collection_name)
-        is_empty = (info.points_count == 0)
-
-    # Only call run_ingestion if the collection is gone or has no data
-    if not exists or is_empty:
-        logger.info(f"Collection {collection_name} needs data. Running ingestion...")
-        dense_encoder = TextEmbedding(model_name = "BAAI/bge-small-en-v1.5")
-        sparse_encoder = SparseTextEmbedding(model_name ="prithivida/Splade_PP_en_v1")
-        qdrant_settings = QdrantSettings(
-            mode = "local",
-            path = qdrant_path,
-        )
+    finally:
+        logger.info("Closing client")
         await client.close()
-        await run_ingestion(dense_encoder, sparse_encoder, qdrant_settings, processed_data_file, collection_name)
-
-    else:
-        logger.info(f"Collection {collection_name} already populated. Skipping ingestion.")
-
-    # snapshot_dir = data_dest / "qdrant" / "snapshots"
-    # snapshot_dir.mkdir(parents = True, exist_ok = True)
-    # client = AsyncQdrantClient(path = qdrant_settings.path)
-    # await client.create_snapshot(
-    #     collection_name = collection_name,
-    #     target_path = str(snapshot_dir / "v1.snapshot")
-    # )
-    # await client.close()
 
 
 if __name__ == "__main__":

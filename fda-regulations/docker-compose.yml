@@ -1,5 +1,31 @@
 services:
 
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: fda_store
+    volumes:
+      - ./data/qdrant/storage:/qdrant/storage
+    expose:
+      - "6333"
+    networks:
+      - internal
+
+  pipeline:
+    container_name: pipeline
+    profiles: ["ingest"]
+    depends_on:
+      - qdrant
+    build: 
+      context: .
+      dockerfile: src/fda_regulations/pipeline/Dockerfile
+    networks: 
+      - internal
+    volumes:
+      - ./data:/data
+    command: ["uv", "run", "python", "-m", "fda_regulations.pipeline.pipeline"]
+    env_file:
+      - .env
+
   llama:
     container_name: fda_llm
     image: ghcr.io/ggml-org/llama.cpp:server
@@ -19,20 +45,15 @@ services:
       --top-p 0.8
       --host 0.0.0.0
       --port 8080
-      
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 30s
     expose:
       - "8080"
     networks: 
-      - internal
-
-  qdrant:
-    image: qdrant/qdrant:latest
-    container_name: fda_store
-    volumes:
-      - ./data/qdrant/storage:/qdrant/storage
-    expose:
-      - "6333"
-    networks:
       - internal
 
   app:
@@ -49,10 +70,10 @@ services:
     volumes:
       - ./data:/data
     depends_on:
-      - llama
-      - qdrant
-    environment:
-      LLM_URL: http://llama:8080
+      qdrant:
+        condition: service_started
+      llama:
+        condition: service_healthy
     ports:
       - "8000:8000"
     networks:
