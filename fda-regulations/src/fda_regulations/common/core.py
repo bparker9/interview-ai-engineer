@@ -406,47 +406,100 @@ def generate_summary_stats(jsonl_input: FilePath, md_output: FilePath):
     """
     Generates a memory-efficient summary report from a large JSONL file and saves it as Markdown.
 
-    This function uses Polars' lazy streaming engine to process datasets that may exceed 
-    available RAM. It extracts metrics from nested structures and computes high-level 
-    statistics on regulatory citations and text richness.
+    Uses Polars lazy streaming to compute dataset-level statistics without loading
+    the full dataset into memory.
 
     Args:
-        jsonl_input: The path to the source .jsonl file (expects nested 'record' fields).
-        md_output: The path where the final Markdown report will be saved.
+        jsonl_input: Path to input JSONL file (expects nested 'record' struct).
+        md_output: Path to output Markdown report.
 
     Returns:
         None
     """
-    # 1. Scan lazily - creates a query plan without loading into RAM
+
     lf = pl.scan_ndjson(str(jsonl_input))
 
-    # 2. Compute summary stats using streaming to handle 'too large' data
-    # Note: record is a struct; we access its fields using .struct.field()
+    record = pl.col("record")
+
+    country = record.struct.field("CountryName")
+    state = record.struct.field("State")
+    fiscal_year = record.struct.field("FiscalYear").cast(pl.Int32, strict=False)
+    legal_name = record.struct.field("LegalName")
+    cfr = record.struct.field("ActCFRNumber")
+
+    # core summary stats 
     summary_stats = lf.select([
         pl.len().alias("Total Records"),
-        pl.col("record").struct.field("CountryName").n_unique().alias("Unique Countries"),
-        pl.col("record").struct.field("FiscalYear").n_unique().alias("Years"),
-        pl.col("record").struct.field("LegalName").n_unique().alias("Unique Firms"),
-        pl.col("vector_text").str.len_chars().mean().round(0).alias("Avg Vector Chars Length")
+        country.n_unique().alias("Unique Countries"),
+        state.n_unique().alias("Unique States"),
+        fiscal_year.n_unique().alias("Years"),
+        legal_name.n_unique().alias("Unique Firms"),
+        pl.col("vector_text").str.len_chars().mean().round(0).alias("Avg Vector Char Length"),
     ]).collect(streaming=True)
 
-    # 3. Top 5 Regulatory focus (CFR Citations)
+    # Top 5 CFR citations
     top_cfr = (
-        lf.group_by(pl.col("record").struct.field("ActCFRNumber"))
+        lf.group_by(cfr.alias("CFR Code"))
         .len()
         .sort("len", descending=True)
         .head(5)
         .collect(streaming=True)
     )
 
-    # 4. Generate the Markdown file
+    # top 5 companies by citation count
+    top_companies = (
+        lf.group_by(legal_name.alias("Company"))
+        .len()
+        .sort("len", descending=True)
+        .head(5)
+        .collect(streaming=True)
+    )
+
+    #Top 5 states 
+    top_states = (
+        lf.group_by(state.alias("State"))
+        .len()
+        .sort("len", descending=True)
+        .head(5)
+        .collect(streaming=True)
+    )
+
+    # Top 5 countries 
+    top_countries = (
+        lf.group_by(country.alias("Country"))
+        .len()
+        .sort("len", descending=True)
+        .head(5)
+        .collect(streaming=True)
+    )
+
+    # Violations per year
+    violations_per_year = (
+        lf.group_by(fiscal_year.alias("Year"))
+        .len()
+        .sort("Year")
+        .collect(streaming=True)
+    )
+
     with open(md_output, "w") as f:
-        f.write("# Dataset Summary Report\n\n")
+        f.write("# Inspections Citations Dataset Summary\n\n")
+
         f.write("## Overview Metrics\n")
-        # Convert small summary to pandas just for formatting
         f.write(summary_stats.to_pandas().to_markdown(index=False))
-        
-        f.write("\n\n## Top 5 Cited Regulations (CFR)\n")
+
+        f.write("\n\n## Top 5 Companies\n")
+        f.write(top_companies.to_pandas().to_markdown(index=False))
+
+        f.write("\n\n## Top 5 CFR Citations\n")
         f.write(top_cfr.to_pandas().to_markdown(index=False))
+
+        f.write("\n\n## Top 5 States\n")
+        f.write(top_states.to_pandas().to_markdown(index=False))
+
+        f.write("\n\n## Top 5 Countries\n")
+        f.write(top_countries.to_pandas().to_markdown(index=False))
+
+        f.write("\n\n## Violations Per Year\n")
+        f.write(violations_per_year.to_pandas().to_markdown(index=False))
 
     logger.info(f"Report successfully saved to {md_output}")

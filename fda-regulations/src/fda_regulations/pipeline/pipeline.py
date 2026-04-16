@@ -40,7 +40,7 @@ async def main() -> None:
         await ingest_and_write_raw(
             "inspections_citations",
             {
-                "InspectionEndDateFrom": ["2021-04-11"],
+                "InspectionEndDateFrom": ["2020-01-01"],
                 "ProgramArea": ["Drugs"]
             },
             raw_data_file
@@ -58,7 +58,7 @@ async def main() -> None:
         )
     else:
         logger.info("Processed data file already exists. Skipping data cleaning...")
-    stats_file = settings.data_path / "STATS.MD"
+    stats_file = settings.data_path / "STATS.md"
     if not stats_file.exists():
         await asyncio.to_thread(generate_summary_stats, processed_data_file, stats_file)
     else:
