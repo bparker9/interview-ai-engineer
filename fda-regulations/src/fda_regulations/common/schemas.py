@@ -9,8 +9,19 @@ from pydantic import (
     DirectoryPath, 
     Field, 
     model_serializer,
-    model_validator
+    model_validator,
+    AfterValidator
 )
+
+def validate_is_new_file(path: Path) -> Path:
+    """Ensure the file doesn't exist but its parent directory does."""
+    if path.exists():
+        raise ValueError(f"File already exists at: {path}")
+    if not path.parent.exists():
+        raise ValueError(f"Parent directory does not exist: {path.parent}")
+    return path
+
+NewPath = Annotated[Path, AfterValidator(validate_is_new_file)]
 
 FDA_BASE_URL: HttpUrl = "https://api-datadashboard.fda.gov/v1/"
 
@@ -127,9 +138,9 @@ class FDARecordProcessed(BaseModel):
 
 
 class QdrantSettings(BaseSettings):
-    mode: Literal["local", "remote"] = "remote"
-    host: str | None = "qdrant"
-    port: int | None = 6333
+    mode: Literal["local", "remote"] = Field(default = "remote")
+    host: str | None = Field(default = "qdrant")
+    port: int | None = Field(default = 6333)
     path: DirectoryPath | None = Field(default = None)
     model_config = SettingsConfigDict(env_prefix = "qdrant_")
 
@@ -153,19 +164,19 @@ class Response(BaseModel):
 class AppSettings(BaseSettings):
     # other services
     qdrant_settings: QdrantSettings = QdrantSettings()
-    llm_url: HttpUrl = "http://llama:8080/v1"
+    llm_url: HttpUrl = Field(default = "http://llama:8080/v1")
     
     # data/store stuff
-    data_path: DirectoryPath = "/data"
-    collection_name: str = "inspections_citations"
+    data_path: DirectoryPath = Field(default = "/data")
+    collection_name: str = Field(default = "inspections_citations")
     
     # other models
-    dense_embedding_model: str = "BAAI/bge-small-en-v1.5"
-    sparse_embedding_model: str = "prithivida/Splade_PP_en_v1"
-    reranker_model: str = "BAAI/bge-reranker-base"
-    top_k_dense: int = 20
-    top_k_sparse: int = 20
-    top_k_fusion: int = 10
-    top_k_final: int = 6
+    dense_embedding_model: str = Field(default = "BAAI/bge-small-en-v1.5")
+    sparse_embedding_model: str = Field(default ="prithivida/Splade_PP_en_v1")
+    reranker_model: str = Field(default = "BAAI/bge-reranker-base")
+    top_k_dense: int = Field(default = 20)
+    top_k_sparse: int = Field(default = 20)
+    top_k_fusion: int = Field(default = 10)
+    top_k_final: int = Field(default = 6)
 
     model_config = SettingsConfigDict(extra="ignore")

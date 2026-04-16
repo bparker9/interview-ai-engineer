@@ -1,4 +1,3 @@
-import os
 import asyncio
 import httpx
 import logging
@@ -7,7 +6,7 @@ import uuid
 import polars as pl
 from pathlib import Path
 from typing import Any, Dict, Set, List, AsyncGenerator
-from pydantic import FilePath, ValidationError
+from pydantic import FilePath, ValidationError, validate_call, ConfigDict
 from qdrant_client import AsyncQdrantClient
 from qdrant_client.models import Distance, VectorParams, PointStruct, SparseVectorParams, Modifier
 from fastembed import TextEmbedding, SparseTextEmbedding
@@ -17,11 +16,13 @@ from fda_regulations.common.schemas import (
     FDARequestBody,
     FDARecord,
     FDARecordProcessed,
+    NewPath,
     ENDPOINT, 
     FILTERS
 )
 logger = logging.getLogger(__name__)
 
+@validate_call
 async def client(
     url: FDAUrl,
     header: FDAHeader,
@@ -79,11 +80,11 @@ async def client(
         logger.exception("Unexpected error processing request to %s", url)
         raise
 
-
+@validate_call
 async def ingest_and_write_raw(
     endpoint: ENDPOINT, 
     filters: FILTERS, 
-    destination: FilePath
+    destination: FilePath | NewPath
 ) -> None:
     """
     Requests all records from the specified FDA endpoint that satisfy the filters 
@@ -133,7 +134,8 @@ async def ingest_and_write_raw(
                 logger.warning(f"Received unexpected status code {statuscode} for {endpoint}. Response: {response}")
 
 
-async def clean_and_write_processed(input_path: FilePath, output_path: FilePath) -> None:
+@validate_call
+async def clean_and_write_processed(input_path: FilePath, output_path: NewPath) -> None:
     """
     Reads a raw JSONL file, cleans the data, and writes processed records to a new file.
 
@@ -195,6 +197,7 @@ async def clean_and_write_processed(input_path: FilePath, output_path: FilePath)
             # Write incrementally without blocking event loop
             await loop.run_in_executor(None, out_f.write, validated_json + "\n")
 
+@validate_call(config=ConfigDict(arbitrary_types_allowed=True))
 async def process_and_upsert(
     client: AsyncQdrantClient,
     collection_name: str,
@@ -250,6 +253,7 @@ async def process_and_upsert(
     except Exception as e:
         logger.error(f"Failed to process batch {batch_num}: {str(e)}", exc_info=True)
 
+@validate_call(config=ConfigDict(arbitrary_types_allowed=True))
 async def collection_exists(
     client: AsyncQdrantClient,
     collection_name: str
@@ -267,14 +271,15 @@ async def collection_exists(
         logger.info(f"Collection {collection_name} already populated. Skipping ingestion.")
         return True
     return False
-    
+
+@validate_call(config=ConfigDict(arbitrary_types_allowed=True))
 async def run_ingestion(
     client: AsyncQdrantClient,
     dense_encoder: TextEmbedding, 
     sparse_encoder: SparseTextEmbedding,
-    data_path: FilePath,
+    data_path: FilePath | NewPath,
     collection_name: str,
-    batch_size = 10
+    batch_size: int = 10
 ) -> None:
     """
     Orchestrates the asynchronous pipeline for data ingestion into Qdrant.
@@ -298,10 +303,10 @@ async def run_ingestion(
 
     logger.info("Starting async ingestion")
 
-    if not os.path.exists(data_path):
-        logger.critical(f"Data file not found at {data_path}")
-        await client.close()
-        return
+    # if not os.path.exists(data_path):
+    #     logger.critical(f"Data file not found at {data_path}")
+    #     await client.close()
+    #     return
 
     embedding_size = dense_encoder.embedding_size # 384
 
@@ -323,7 +328,6 @@ async def run_ingestion(
     total_processed = 0
     batch_count = 0
 
-    # Open file normally (or use aiofiles if you want 100% async I/O)
     with open(data_path, "r") as f:
         for line_idx, line in enumerate(f):
             if not line.strip(): continue
@@ -352,6 +356,7 @@ async def run_ingestion(
     logger.info(f"Ingestion complete. Total: {total_processed}")
     await client.close()
 
+@validate_call
 async def read_jsonl_lazy(path: FilePath) -> AsyncGenerator[Dict, None]:
     """
     Lazily reads a JSONL file and yields one parsed record at a time.
@@ -373,7 +378,8 @@ async def read_jsonl_lazy(path: FilePath) -> AsyncGenerator[Dict, None]:
             record = await loop.run_in_executor(None, json.loads, line)
             yield record
 
-def is_valid_jsonl(file_path: FilePath, min_records: int = 2) -> bool:
+@validate_call
+def is_valid_jsonl(file_path: FilePath | NewPath, min_records: int = 2) -> bool:
     """
     Checks if a JSONL file exists and contains a minimum number of records.
 
@@ -402,7 +408,7 @@ def is_valid_jsonl(file_path: FilePath, min_records: int = 2) -> bool:
 
     return False
 
-def generate_summary_stats(jsonl_input: FilePath, md_output: FilePath):
+def generate_summary_stats(jsonl_input: FilePath, md_output: NewPath):
     """
     Generates a memory-efficient summary report from a large JSONL file and saves it as Markdown.
 
