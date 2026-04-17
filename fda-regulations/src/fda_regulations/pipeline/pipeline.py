@@ -44,6 +44,8 @@ async def setup(settings: AppSettings, qdrant_settings: QdrantSettings, validati
             collections are missing.
         Exception: For fatal errors during the ingestion or cleaning process.
     """
+
+    # Download the LLM to (default = ./data/cache/llms/) if it doesn't exist
     settings.data_path.mkdir(parents = True, exist_ok = True)
     settings.cache_path.mkdir(parents = True, exist_ok = True)
     llms_path = settings.cache_path / "llms"
@@ -57,9 +59,10 @@ async def setup(settings: AppSettings, qdrant_settings: QdrantSettings, validati
     else:
         logger.info(f"File already exists at {llm_dest}. Skipping download.")
 
+    # Retrieve the raw data from the FDA API and save to (default = ./data/dataset/raw/) if it doesn't exist 
     raw_dest = Path(settings.data_path) / "raw"
     raw_dest.mkdir(parents = True, exist_ok = True)
-    raw_data_file = raw_dest / "inspections_citations.jsonl"
+    raw_data_file = raw_dest / f"{settings.collection_name}.jsonl"
     is_raw_ready = await asyncio.to_thread(is_valid_jsonl, raw_data_file)
     if not is_raw_ready:
         await ingest_and_write_raw(
@@ -72,9 +75,11 @@ async def setup(settings: AppSettings, qdrant_settings: QdrantSettings, validati
         )
     else:
         logger.info("Raw data file already exists. Skipping FDA API requests...")
+
+    # Read the raw data, clean/process it, and write it to (default = ./data/dataset/processed)
     processed_dest = settings.data_path / "processed"
     processed_dest.mkdir(parents = True, exist_ok = True)
-    processed_data_file = processed_dest / "inspections_citations.jsonl"
+    processed_data_file = processed_dest / f"{settings.collection_name}.jsonl"
     is_processed_ready = await asyncio.to_thread(is_valid_jsonl, processed_data_file)
     if not is_processed_ready:
         await clean_and_write_processed(
@@ -83,12 +88,16 @@ async def setup(settings: AppSettings, qdrant_settings: QdrantSettings, validati
         )
     else:
         logger.info("Processed data file already exists. Skipping data cleaning...")
+
+    # Read processed data, generate summary stats, and write STATS.md to ./data/dataset
     stats_file = settings.data_path / "STATS.md"
     if not stats_file.exists():
         await asyncio.to_thread(generate_summary_stats, processed_data_file, stats_file)
     else:
         logger.info("Summary stats file already exists. Skipping stats generation...")
 
+    # Vectorize the serialized vector for each record as sparse and dense embeddings
+    # and upload these vectors + the original record to Qdrant (if qdrant collection is empty or not created)
     client = None
     dense_encoder, sparse_encoder, reranker = None, None, None
     embeddings_path = settings.cache_path / "embeddings"
@@ -121,6 +130,11 @@ async def setup(settings: AppSettings, qdrant_settings: QdrantSettings, validati
 async def main():
     settings = AppSettings()
     qdrant_settings = QdrantSettings()
+
+    # if "validate" is passed as an arg, we sys.exit(1) instead of processing/downloading 
+    # whenever something (llm weights, qdrant store) is missing. 
+    # This is useful for validation upon main application startup
+    
     is_validating = "validate" in sys.argv
     if is_validating:
         logger.info("Running setup in VALIDATION mode...")

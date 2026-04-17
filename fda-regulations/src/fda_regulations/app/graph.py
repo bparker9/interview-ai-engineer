@@ -1,9 +1,3 @@
-# from __future__ import annotations
-# from typing import TYPE_CHECKING
-# if TYPE_CHECKING:
-    # from qdrant_client import QdrantClient
-    # from fastembed import TextEmbedding, SparseTextEmbedding
-    # from fastembed.rerank.cross_encoder import TextCrossEncoder
 import os
 import json
 from pydantic import HttpUrl
@@ -65,7 +59,14 @@ class ComplianceGraph:
         runtime: Runtime[ComplianceContext]
     ) -> ComplianceState:
         """
-        
+        Step #1
+        Performs a hybrid search retrieval using dense and sparse embeddings.
+
+        method encodes the query from the state, executes a multi-vector 
+        prefetch (dense + sparse) against the vector database, and merges 
+        results using Reciprocal Rank Fusion (RRF).
+
+        *top_k_fusion* candidates are stored in state["candidates"]
         """
         client = runtime.context.client
         dense_encoder = runtime.context.dense_encoder
@@ -82,7 +83,7 @@ class ComplianceGraph:
                     using="dense", 
                     limit=runtime.context.top_k_dense
                 ),
-                # Sparse Prefetch (Fixed: Passing the actual sparse vector)
+                # Sparse Prefetch 
                 models.Prefetch(
                     query=models.SparseVector(
                         indices=sparse_vector.indices.tolist(),
@@ -104,7 +105,14 @@ class ComplianceGraph:
         runtime: Runtime[ComplianceContext]
     ) -> ComplianceState:
         """
-        
+        Step #2
+        Reranks retrieved candidates using a cross-encoder model for refined relevance.
+
+        This method takes the initial candidates, extracts their text content, 
+        and computes precise relevance scores against the user query. It then 
+        sorts and truncates the list to return the most relevant documents.
+
+        *top_k_final* docs are stored in state["final"]
         """
         query = state["query"]
         docs = state["candidates"] 
@@ -128,7 +136,14 @@ class ComplianceGraph:
         runtime: Runtime[ComplianceContext]
     ) -> ComplianceState:
         """
-        
+        Step #3
+        Generates a regulatory-compliant response using the reranked documents as context.
+
+        This method formats the retrieved context into a structured prompt, 
+        adopts a pharmaceutical expert persona, and invokes the LLM to synthesize 
+        an answer based strictly on the provided reference material.
+
+        LLM's final response stored in state["response"]
         """
         context_text = "\n\n".join([json.dumps(doc) for doc in state["final"]])
         system_text = (

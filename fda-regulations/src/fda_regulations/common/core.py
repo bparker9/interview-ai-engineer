@@ -186,6 +186,7 @@ async def clean_and_write_processed(input_path: FilePath, output_path: NewPath) 
         async for record in read_jsonl_lazy(input_path):
 
             # Filter out records with null required fields
+            # Since vectors are constructed from these fields, we filter out records with missing values
             if any(
                 record.get(field) is None
                 for field in ("ActCFRNumber", "ShortDescription", "LongDescription")
@@ -202,13 +203,15 @@ async def clean_and_write_processed(input_path: FilePath, output_path: NewPath) 
 
             # Validate with Pydantic
             try:
-                record = FDARecord(**record)
+                record = FDARecord.model_validate(record)
             except ValidationError:
                 raise
                 logger.info("Skipping record. Pydantic validation failed.")
                 continue
 
             key_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, key))
+
+            # construct concise serialized vector with reference number, short description and long description 
             vector_text = f"Reference: {record.ActCFRNumber}; Violation: {record.ShortDescription}; Details: {record.LongDescription}"
 
             try:
@@ -253,7 +256,7 @@ async def process_and_upsert(
     try:
         texts = [r["vector_text"] for r in batch]
         
-        # ML Encoding is CPU-bound; run in a thread to avoid blocking the event loop
+        # run in a thread to avoid blocking the event loop
         d_vecs = await asyncio.to_thread(lambda: list(dense_encoder.embed(texts)))
         s_vecs = await asyncio.to_thread(lambda: list(sparse_encoder.embed(texts)))
 
@@ -272,7 +275,7 @@ async def process_and_upsert(
             for r, dv, sv in zip(batch, d_vecs, s_vecs)
         ]
 
-        # Async upload to Qdrant
+        # upload to Qdrant
         await client.upsert(collection_name=collection_name, points=points)
         logger.info(f"Successfully uploaded batch {batch_num} ({len(points)} records)")
     
@@ -284,15 +287,28 @@ async def collection_exists(
     client: AsyncQdrantClient,
     collection_name: str
 ) -> bool:
-        # Check if we actually need to trigger the ingestion logic
+    """
+    Checks if a collection exists and contains data.
+
+    Args:
+        client: The asynchronous Qdrant client instance.
+        collection_name: Name of the collection to verify.
+
+    Returns:
+        True if the collection exists and has at least one point; 
+        False if it does not exist or is empty.
+    """
+
+    # check if collection exists 
     exists = await client.collection_exists(collection_name=collection_name)
-    is_empty = True
     
     if exists:
         info = await client.get_collection(collection_name=collection_name)
         is_empty = (info.points_count == 0)
+    else:
+        is_empty = False
 
-    # Only call run_ingestion if the collection is gone or has no data
+    # consider collection nonexistent if it is gone or has no data
     if exists and not is_empty:
         logger.info(f"Collection {collection_name} already populated. Skipping ingestion.")
         return True
@@ -374,6 +390,7 @@ async def run_ingestion(
             except json.JSONDecodeError:
                 logger.error(f"Malformed JSON at line {line_idx}.")
 
+        # upsert any final remaining records 
         if current_batch:
             batch_count += 1
             await process_and_upsert(client, collection_name, current_batch, dense_encoder, sparse_encoder, batch_count)
