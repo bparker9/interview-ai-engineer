@@ -55,7 +55,6 @@ coverage.xml
 Thumbs.db
 
 # User/Dev Data
-models/
 temp/
 data/qdrant/
 data/processed/

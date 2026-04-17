@@ -11,8 +11,8 @@
 | Yusef Manufacturing Laboratories, LLC |    42 |
 | Airgas USA, LLC                       |    38 |
 | Seaway Pharma Inc.                    |    36 |
-| Homeocare Laboratories, Inc.          |    31 |
 | Calvin Scott & Company, Inc.          |    31 |
+| Homeocare Laboratories, Inc.          |    31 |
 
 ## Top 5 CFR Citations
 | CFR Code          |   len |
