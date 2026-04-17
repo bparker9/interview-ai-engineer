@@ -53,3 +53,11 @@ coverage.xml
 # OS
 .DS_Store
 Thumbs.db
+
+# User/Dev Data
+models/
+temp/
+temp/
+data/dataset/qdrant/
+data/dataset/processed/
+data/cache/
