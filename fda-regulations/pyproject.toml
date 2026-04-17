@@ -34,3 +34,6 @@ package = true
 [tool.setuptools.packages.find]
 where = ["src"]
 include = ["fda_regulations"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
