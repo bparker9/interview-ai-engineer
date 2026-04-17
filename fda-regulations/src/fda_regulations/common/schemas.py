@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 from typing import Literal, List, Dict, Union, Annotated
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -162,15 +163,15 @@ class Response(BaseModel):
     references: List[Dict]
 
 class AppSettings(BaseSettings):
-    # other services
-    qdrant_settings: QdrantSettings = QdrantSettings()
-    llm_url: HttpUrl = Field(default = "http://llama:8080/v1")
     
     # data/store stuff
-    data_path: DirectoryPath = Field(default = "/data")
+    data_path: DirectoryPath | NewPath = Field(default = "/data/dataset")
+    cache_path: DirectoryPath | NewPath = Field(default = "/data/cache")
     collection_name: str = Field(default = "inspections_citations")
     
-    # other models
+    # models
+    llm_url: HttpUrl = Field(default = "http://llama:8080/v1")
+    llm_download_link: HttpUrl = Field(default = "https://huggingface.co/unsloth/Qwen3-8B-GGUF/resolve/main/Qwen3-8B-UD-Q4_K_XL.gguf")
     dense_embedding_model: str = Field(default = "BAAI/bge-small-en-v1.5")
     sparse_embedding_model: str = Field(default ="prithivida/Splade_PP_en_v1")
     reranker_model: str = Field(default = "BAAI/bge-reranker-base")

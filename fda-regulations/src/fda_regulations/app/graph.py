@@ -1,9 +1,9 @@
-from __future__ import annotations
-from typing import TYPE_CHECKING
-if TYPE_CHECKING:
-    from qdrant_client import QdrantClient
-    from fastembed import TextEmbedding, SparseTextEmbedding
-    from fastembed.rerank.cross_encoder import TextCrossEncoder
+# from __future__ import annotations
+# from typing import TYPE_CHECKING
+# if TYPE_CHECKING:
+    # from qdrant_client import QdrantClient
+    # from fastembed import TextEmbedding, SparseTextEmbedding
+    # from fastembed.rerank.cross_encoder import TextCrossEncoder
 import os
 import json
 from pydantic import HttpUrl
@@ -14,6 +14,9 @@ from langgraph.graph import StateGraph, START, END
 from langgraph.runtime import Runtime
 from langchain_openai import ChatOpenAI
 from langchain_core.messages import HumanMessage, SystemMessage
+from qdrant_client import QdrantClient
+from fastembed import TextEmbedding, SparseTextEmbedding
+from fastembed.rerank.cross_encoder import TextCrossEncoder
 
 os.environ["OPENAI_API_KEY"] = "local"
 

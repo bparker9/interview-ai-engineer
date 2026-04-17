@@ -6,7 +6,8 @@ from fastembed import TextEmbedding, SparseTextEmbedding
 from fastembed.rerank.cross_encoder import TextCrossEncoder
 from fda_regulations.app.graph import ComplianceContext, ComplianceGraph
 from fda_regulations.common.core import run_ingestion, collection_exists
-from fda_regulations.common.schemas import AppSettings, Query, Response
+from fda_regulations.common.schemas import AppSettings, QdrantSettings, Query, Response
+from fda_regulations.pipeline.pipeline import setup
 
 logging_cfg = {
     "level": logging.INFO,
@@ -28,21 +29,28 @@ async def lifespan(app: FastAPI):
     new collection with same name is created.
     """
     settings = AppSettings()
+    qdrant_settings = QdrantSettings()
+    
+    # NOTE: moved to "fda_pipeline" container
+    # try:
+    #     await setup(settings, qdrant_settings)
+    # except Exception:
+    #     logger.exception("Fatal error in pipeline setup()")
+    #     raise
 
-    # upload jsonl data to qdrant
-
-    dense_encoder = TextEmbedding(model_name=settings.dense_embedding_model)
+    embeddings_path = settings.cache_path / "embeddings"
+    dense_encoder = TextEmbedding(model_name=settings.dense_embedding_model, cache_dir = str(embeddings_path))
     app.state.dense_encoder = dense_encoder
 
-    sparse_encoder = SparseTextEmbedding(model_name = settings.sparse_embedding_model)
+    sparse_encoder = SparseTextEmbedding(model_name = settings.sparse_embedding_model, cache_dir = str(embeddings_path))
     app.state.sparse_encoder = sparse_encoder
 
-    reranker = TextCrossEncoder(model_name=settings.reranker_model)
+    reranker = TextCrossEncoder(model_name=settings.reranker_model, cache_dir = str(embeddings_path))
     app.state.reranker = reranker
 
     client = AsyncQdrantClient(
-        host = settings.qdrant_settings.host,
-        port = settings.qdrant_settings.port
+        host = qdrant_settings.host,
+        port = qdrant_settings.port
     )
     app.state.client = client
 
@@ -61,16 +69,6 @@ async def lifespan(app: FastAPI):
     app.state.context = context
     graph = ComplianceGraph(url = str(settings.llm_url))
     app.state.engine = graph.compliance_graph
-    
-    exists = await collection_exists(client, settings.collection_name)
-    if not exists:
-        await run_ingestion(
-            client,
-            dense_encoder,
-            sparse_encoder,
-            settings.data_path / "processed" / "inspections_citations.jsonl",
-            settings.collection_name
-        )
     yield
     logger.info("Shutting down")
     await client.close()

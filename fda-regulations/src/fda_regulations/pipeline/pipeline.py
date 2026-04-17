@@ -1,36 +1,61 @@
+import sys
 import asyncio
 import logging
-from pathlib import Path
+from urllib.parse import urlparse
+from pathlib import Path, PurePosixPath
+from pydantic import validate_call
 from fastembed import TextEmbedding, SparseTextEmbedding
+from fastembed.rerank.cross_encoder import TextCrossEncoder
 from qdrant_client import AsyncQdrantClient
+from fda_regulations.common.schemas import AppSettings, QdrantSettings
 from fda_regulations.common.core import (
-    ingest_and_write_raw, 
-    clean_and_write_processed, 
+    download_llm,
     is_valid_jsonl,
+    ingest_and_write_raw,
+    clean_and_write_processed,
     generate_summary_stats,
-    run_ingestion,
-    collection_exists
+    collection_exists,
+    run_ingestion
 )
-from fda_regulations.common.schemas import QdrantSettings, AppSettings
-
 logger = logging.getLogger(__name__)
 
-async def main() -> None:
+@validate_call
+async def setup(settings: AppSettings, qdrant_settings: QdrantSettings, validating: bool = False) -> None:
     """
-    1. Requests records from the past 5 years with product type == "Drugs" from the  
-    "inspections_citations" endpoint of the FDA Data Dashboard API and writes the records to jsonl
-    located in ../data/raw/
+    Orchestrates the environment validation and data ingestion pipeline.
 
-    2. Filters out invalid data, including duplicates, missing critical fields, etc. and 
-    writes remaining records to jsonl located in ../data/processed/ 
+    This function ensures all required directory structures exist and manages 
+    the lifecycle of the application's data dependencies, including the LLM 
+    model (GGUF), raw FDA dataset, and Qdrant vector collection.
 
-    3. Generates summary stats and writes to ../data/STATS.MD
+    If run in 'validating' mode, the function acts as a fail-fast gatekeeper—
+    it checks for the existence of required assets and exits the process 
+    if any are missing, rather than attempting to download or ingest them.
 
-    4. Populates a collection in Qdrant db with sparse and dense vectors 
-    located in path = ../data/qdrant/storage
+    Args:
+        settings: Application-wide configuration including paths and download URLs.
+        qdrant_settings: Connection parameters for the Qdrant vector database.
+        validating: If True, exits with an error code if required data/models 
+            are missing. If False (default), attempts to download/ingest 
+            missing data.
 
+    Raises:
+        SystemExit: If `validating` is True and required files or database 
+            collections are missing.
+        Exception: For fatal errors during the ingestion or cleaning process.
     """
-    settings = AppSettings()
+    settings.data_path.mkdir(parents = True, exist_ok = True)
+    settings.cache_path.mkdir(parents = True, exist_ok = True)
+    llms_path = settings.cache_path / "llms"
+    llms_path.mkdir(parents = True, exist_ok = True)
+    llm_dest = Path(llms_path) / PurePosixPath(urlparse(str(settings.llm_download_link)).path).name
+    if not llm_dest.exists():
+        if validating:
+            logger.error("GGUF model file does not exist! Please run the 'ingest' profile before 'docker compose up'.")
+            sys.exit(1)
+        await download_llm(settings.llm_download_link, llm_dest)
+    else:
+        logger.info(f"File already exists at {llm_dest}. Skipping download.")
 
     raw_dest = Path(settings.data_path) / "raw"
     raw_dest.mkdir(parents = True, exist_ok = True)
@@ -63,28 +88,57 @@ async def main() -> None:
         await asyncio.to_thread(generate_summary_stats, processed_data_file, stats_file)
     else:
         logger.info("Summary stats file already exists. Skipping stats generation...")
+
+    client = None
+    dense_encoder, sparse_encoder, reranker = None, None, None
+    embeddings_path = settings.cache_path / "embeddings"
+    embeddings_path.mkdir(parents = True, exist_ok = True) 
     try:
         qdrant_path = settings.data_path / "qdrant" / "storage"
         qdrant_path.mkdir(parents = True, exist_ok = True)
-        collection_name = "inspections_citations"
-        qdrant_settings = QdrantSettings()
         client = AsyncQdrantClient(host = qdrant_settings.host, port = qdrant_settings.port)
-        exists = await collection_exists(client, collection_name)
+        exists = await collection_exists(client, settings.collection_name)
         if not exists:
-            dense_encoder = TextEmbedding(model_name = "BAAI/bge-small-en-v1.5")
-            sparse_encoder = SparseTextEmbedding(model_name ="prithivida/Splade_PP_en_v1")
-            await run_ingestion(client, dense_encoder, sparse_encoder, processed_data_file, collection_name)
+            if validating:
+                logger.error("The Qdrant dataset collection does not exist! Please run the 'ingest' profile before 'docker compose up'.")
+                sys.exit(1)
+            dense_encoder = TextEmbedding(model_name = settings.dense_embedding_model, cache_dir = str(embeddings_path))
+            sparse_encoder = SparseTextEmbedding(model_name = settings.sparse_embedding_model, cache_dir = str(embeddings_path))
+            await run_ingestion(client, dense_encoder, sparse_encoder, processed_data_file, settings.collection_name)
+        reranker = TextCrossEncoder(model_name=settings.reranker_model, cache_dir = str(embeddings_path))
+    except Exception as e:
+        logger.exception(f"Fatal error during ingestion pipeline: {e}")
+        raise  
 
     finally:
-        logger.info("Closing client")
-        await client.close()
+        if client is not None:
+            logger.info("Closing client")
+            await client.close()
+        del dense_encoder
+        del sparse_encoder
+        del reranker
 
+async def main():
+    settings = AppSettings()
+    qdrant_settings = QdrantSettings()
+    is_validating = "validate" in sys.argv
+    if is_validating:
+        logger.info("Running setup in VALIDATION mode...")
+    await setup(settings, qdrant_settings, validating=is_validating)
+    if is_validating:
+        logger.info("Validation successful. Environment is ready.")
+        sys.exit(0)
 
 if __name__ == "__main__":
-    logging_cfg = {
-        "level": logging.INFO,
-        "format": "%(asctime)s [%(levelname)s] %(name)s (line %(lineno)d): %(message)s",
-        "handlers": [logging.StreamHandler()]
-    }
-    logging.basicConfig(**logging_cfg)
-    asyncio.run(main())
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s (line %(lineno)d): %(message)s",
+        handlers=[logging.StreamHandler()],
+    )
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        logging.warning("Shutdown requested (KeyboardInterrupt)")
+    except Exception:
+        logging.exception("Fatal error in pipeline main()")
+        raise

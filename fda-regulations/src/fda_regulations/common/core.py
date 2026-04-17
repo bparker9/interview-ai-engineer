@@ -6,11 +6,12 @@ import uuid
 import polars as pl
 from pathlib import Path
 from typing import Any, Dict, Set, List, AsyncGenerator
-from pydantic import FilePath, ValidationError, validate_call, ConfigDict
+from pydantic import FilePath, HttpUrl, ValidationError, validate_call, ConfigDict
 from qdrant_client import AsyncQdrantClient
 from qdrant_client.models import Distance, VectorParams, PointStruct, SparseVectorParams, Modifier
 from fastembed import TextEmbedding, SparseTextEmbedding
 from fda_regulations.common.schemas import (
+    AppSettings,
     FDAUrl, 
     FDAHeader, 
     FDARequestBody,
@@ -23,7 +24,31 @@ from fda_regulations.common.schemas import (
 logger = logging.getLogger(__name__)
 
 @validate_call
-async def client(
+async def download_llm(link: HttpUrl, destination: NewPath) -> None:
+    """
+
+    """
+    try:
+        link = str(link)
+        logger.info(f"Starting download from {link}. This might take awhile.")
+        with httpx.stream("GET", link, follow_redirects=True) as response:
+            response.raise_for_status()
+            
+            with destination.open("wb") as f:
+                for chunk in response.iter_bytes(chunk_size=8192):
+                    f.write(chunk)
+                    
+        logger.info(f"Download completed successfully: {destination}")
+        
+    except httpx.HTTPStatusError as e:
+        logger.error(f"Download failed! Status code: {e.response.status_code} for {link}")
+        raise
+    except Exception as e:
+        logger.exception(f"An unexpected error occurred while downloading to {destination}")
+        raise
+
+@validate_call
+async def fda_client(
     url: FDAUrl,
     header: FDAHeader,
     body: FDARequestBody
@@ -112,7 +137,7 @@ async def ingest_and_write_raw(
                 filters = filters,
                 start = start
             )
-            response = await client(url, header, body)
+            response = await fda_client(url, header, body)
             statuscode = response.get("statuscode")
             if statuscode == 412:
                 logger.info(f"No more results for endpoint: {endpoint}")
@@ -189,8 +214,9 @@ async def clean_and_write_processed(input_path: FilePath, output_path: NewPath) 
             try:
                 final_model = FDARecordProcessed(id = key_id, record = record, vector_text = vector_text)
             except ValidationError:
-                raise
                 logger.critical("Failed to validate FDARecordProcessed.")
+                raise
+                
             # Serialize validated record
             validated_json = final_model.model_dump_json()
 
@@ -408,6 +434,7 @@ def is_valid_jsonl(file_path: FilePath | NewPath, min_records: int = 2) -> bool:
 
     return False
 
+@validate_call
 def generate_summary_stats(jsonl_input: FilePath, md_output: NewPath):
     """
     Generates a memory-efficient summary report from a large JSONL file and saves it as Markdown.
