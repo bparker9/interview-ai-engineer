@@ -76,6 +76,8 @@ services:
       --top-p 0.8
       --host 0.0.0.0
       --port 8080
+      --ctx-size 16000
+    # might need to reduce --ctx-size if OOM
     healthcheck:
       test: ["CMD", "curl", "-fs", "http://localhost:8080/health"]
       interval: 10s
